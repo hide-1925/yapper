@@ -178,7 +178,10 @@ def test_session_callbacks():
     assert events == [("start", 1), ("stop", 1)]
     c.on_press()
     assert wait_for(lambda: len(events) == 3)
-    c.cancel_by_user()
+    c.cancel_by_user(999)  # 別のセッションの取り消しでは、今の録音は止めない
+    time.sleep(0.1)
+    assert c.state == "recording"
+    c.cancel_by_user(1)
     assert wait_for(lambda: events[-1] == ("cancelled", 1))
     assert c.state == "idle"
     c.stop()

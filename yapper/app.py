@@ -38,6 +38,7 @@ class RecordingController:
         on_session_start: Optional[Callable[[int], None]] = None,
         on_session_stop: Optional[Callable[[int], None]] = None,
         on_session_cancelled: Optional[Callable[[int], None]] = None,
+        on_user_cancel: Optional[Callable[[int], None]] = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.cfg = cfg
@@ -45,6 +46,8 @@ class RecordingController:
         self.on_session_start = on_session_start
         self.on_session_stop = on_session_stop
         self.on_session_cancelled = on_session_cancelled
+        # Esc で取り消したときの後始末（ポップアップを閉じる等）。このスレッドで呼ぶ
+        self.on_user_cancel = on_user_cancel
         self._sid: Optional[int] = None
         self.engine = engine
         self.recorder = recorder
@@ -74,9 +77,9 @@ class RecordingController:
     def on_cancel(self) -> None:
         self._q.put(("cancel", self.clock()))
 
-    def cancel_by_user(self) -> None:
-        """Esc などでユーザーが取り消した（録音中・尾部録音中なら止めて捨てる）。"""
-        self._q.put(("user_cancel", self.clock()))
+    def cancel_by_user(self, sid: int) -> None:
+        """Esc などでユーザーがセッション sid を取り消した。キューに積むだけ（フックのスレッドから呼べる）。"""
+        self._q.put(("user_cancel", self.clock(), sid))
 
     # --- ライフサイクル ------------------------------------------------
     def start(self) -> None:
@@ -101,9 +104,9 @@ class RecordingController:
     def _run(self) -> None:
         while self._running:
             try:
-                ev, t = self._q.get(timeout=self._timeout())
+                ev, t, *args = self._q.get(timeout=self._timeout())
             except queue.Empty:
-                ev, t = "tick", self.clock()
+                ev, t, args = "tick", self.clock(), []
             try:
                 if ev == "quit":
                     self._finish(cancel=True)  # 終了操作中の録音は入力しない
@@ -115,7 +118,7 @@ class RecordingController:
                 elif ev == "cancel":
                     self._handle_cancel("ショートカット操作と判断")
                 elif ev == "user_cancel":
-                    self._handle_cancel("Esc")
+                    self._handle_user_cancel(args[0])
                 elif ev == "tick":
                     self._handle_tick()
             except Exception as e:  # noqa: BLE001
@@ -167,6 +170,13 @@ class RecordingController:
             return
         log.info("録音を取り消しました（%s）", why)
         self._finish(cancel=True)
+
+    def _handle_user_cancel(self, sid: int) -> None:
+        # 録音中（または尾部録音中）のものが取り消し対象と同じセッションのときだけ止める。
+        # Esc の直後に次の録音を始めていても、そちらは止めない。
+        if self._sid == sid and self.state != "idle":
+            self._handle_cancel("Esc")
+        self._notify(self.on_user_cancel, sid)
 
     def _handle_tick(self) -> None:
         now = self.clock()
@@ -230,7 +240,7 @@ class App:
         self.controller: Optional[RecordingController] = None
         self.popup = None
         self.popup_view = None
-        self._esc_swallowed = False
+        self._esc_swallowed_at = 0.0
         self._stopped = threading.Event()
         from .feedback import Feedback
 
@@ -333,11 +343,16 @@ class App:
             on_session_start=popup.begin if popup else None,
             on_session_stop=popup.recording_stopped if popup else None,
             on_session_cancelled=popup.forget if popup else None,
+            on_user_cancel=self._cancel_session if popup else None,
         )
         holder["c"] = self.controller
         self.controller.start()
 
-        self.hook = WindowsKeyboardHook(tracker, intercept=self._intercept_key if popup else None)
+        from .hotkey import VK_ESCAPE
+
+        # Esc をホットキーに使っている場合は、Esc での取り消しは使わない
+        use_esc = popup is not None and VK_ESCAPE not in spec.all_vks
+        self.hook = WindowsKeyboardHook(tracker, intercept=self._intercept_key if use_esc else None)
         self.hook.start()
         self._set_state("idle", self._detail(transcriber))
         if popup:
@@ -347,31 +362,39 @@ class App:
             log.info("準備完了: 「%s」を押している間、話した内容が入力されます", cfg.hotkey.combo)
 
     # --- ポップアップ表示中の Esc ------------------------------------------
+    ESC_REPEAT_GAP = 1.0  # これより間が空いたら、押しっぱなしの続きではなく新しい Esc とみなす
+
     def _intercept_key(self, vk: int, down: bool) -> bool:
-        """キーボードフックのスレッドで呼ばれる。True なら Esc を他のアプリに渡さない。"""
+        """キーボードフックのスレッドで呼ばれる。True なら Esc を他のアプリに渡さない。
+
+        フックが遅いと Windows が Esc をそのままアプリに渡したりフックを外したりするので、
+        ここでは判定とキューへの受け渡しだけを行い、取り消し処理は録音制御のスレッドで行う。
+        """
         from .hotkey import VK_ESCAPE
 
-        if vk != VK_ESCAPE or self.popup is None:
+        if vk != VK_ESCAPE or self.popup is None or self.controller is None:
             return False
+        now = time.monotonic()
         if down:
-            if self._esc_swallowed:
-                return True  # キーリピート
-            if self.popup.active:
-                self._esc_swallowed = True
-                self._cancel_current()
+            if self._esc_swallowed_at and now - self._esc_swallowed_at < self.ESC_REPEAT_GAP:
+                self._esc_swallowed_at = now
+                return True  # 押しっぱなしのキーリピート
+            self._esc_swallowed_at = 0.0  # 解放を取りこぼしていた場合はここで仕切り直す
+            sid = self.popup.current_session
+            if sid is not None and self.popup.active:
+                self._esc_swallowed_at = now
+                self.controller.cancel_by_user(sid)
                 return True
             return False
-        if self._esc_swallowed:
-            self._esc_swallowed = False
+        if self._esc_swallowed_at:
+            self._esc_swallowed_at = 0.0
             return True
         return False
 
-    def _cancel_current(self) -> None:
-        sid = self.popup.cancel() if self.popup else None
-        if sid is None:
+    def _cancel_session(self, sid: int) -> None:
+        """Esc の取り消しの後始末（録音制御のスレッドで呼ばれる）。"""
+        if self.popup is not None and self.popup.cancel(sid) is None:
             return
-        if self.controller is not None:
-            self.controller.cancel_by_user()  # 録音中ならマイクを止めて捨てる
         if self.engine is not None:
             self.engine.cancel(sid)  # 認識待ちの文節も捨てる
         self.feedback.play("cancel")

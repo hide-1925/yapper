@@ -283,8 +283,9 @@ def test_escape_cancels_while_recording(patched, monkeypatch):
     assert _wait(lambda: view.text == "一つ目の文です。")
     # Esc は握りつぶされ（アプリに届かない）、録音が取り消される
     assert app._intercept_key(VK_ESCAPE, True) is True
+    assert app._intercept_key(VK_ESCAPE, True) is True  # 押しっぱなしのリピートも握りつぶす
     assert app._intercept_key(VK_ESCAPE, False) is True
-    assert not view.visible
+    assert _wait(lambda: not view.visible)
     assert _wait(lambda: app.controller.state == "idle")
     tracker.handle(VK_LWIN, False)
     tracker.handle(VK_LCONTROL, False)
@@ -321,4 +322,26 @@ def test_escape_after_release_cancels_pending_text(patched, monkeypatch):
     time.sleep(0.3)
     assert keys.document == ""
     assert app.popup.inserted == []
+    app.shutdown()
+
+
+def test_stale_escape_state_does_not_swallow_later_escape(patched, monkeypatch):
+    from yapper.hotkey import VK_ESCAPE
+
+    app, keys, tracker, view = _popup_app(patched, monkeypatch, silence_frames(0.2))
+    app._esc_swallowed_at = time.monotonic() - 5  # 解放を取りこぼしたまま時間が経った
+    assert app._intercept_key(VK_ESCAPE, True) is False  # ポップアップが無いので普通の Esc として通す
+    app.shutdown()
+
+
+def test_escape_in_hotkey_disables_escape_cancel(patched, monkeypatch):
+    from yapper.popup import Rect
+
+    monkeypatch.setattr(yapper.win32.popup_window, "PopupWindow", FakePopupView)
+    monkeypatch.setattr(yapper.win32.caret, "find_caret", lambda: Rect(0, 0, 1, 1))
+    cfg = config_from_dict({"logging": {"dir": ""}, "feedback": {"sounds": False}, "hotkey": {"combo": "ctrl+esc"}})
+    FakeRecorder.script = silence_frames(0.1)
+    app = App(cfg, use_tray=False)
+    app._build()
+    assert FakeHook.instances[-1].intercept is None
     app.shutdown()

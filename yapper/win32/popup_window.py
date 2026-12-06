@@ -117,6 +117,7 @@ def _bind():
         (u.ShowWindow, (wt.HWND, ctypes.c_int), wt.BOOL),
         (u.SetWindowPos, (wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT), wt.BOOL),
         (u.InvalidateRect, (wt.HWND, ctypes.c_void_p, wt.BOOL), wt.BOOL),
+        (u.UpdateWindow, (wt.HWND,), wt.BOOL),
         (u.BeginPaint, (wt.HWND, ctypes.POINTER(PAINTSTRUCT)), wt.HDC),
         (u.EndPaint, (wt.HWND, ctypes.POINTER(PAINTSTRUCT)), wt.BOOL),
         (u.GetClientRect, (wt.HWND, ctypes.POINTER(wt.RECT)), wt.BOOL),
@@ -172,10 +173,10 @@ def work_area(u, pt: wt.POINT) -> Rect:
 class PopupWindow:
     """PopupView の Windows 実装。"""
 
-    CLASS_NAME = "YapperDictationPopup"
-
     def __init__(self, cfg: PopupConfig):
         self.cfg = cfg
+        # インスタンスごとに別のクラス名にする（同名だと先に登録した WNDPROC が使われてしまう）
+        self.CLASS_NAME = f"YapperDictationPopup_{id(self):x}"
         self._u, self._g, self._k = _bind()
         self._lock = threading.Lock()
         self._visible = False
@@ -222,6 +223,7 @@ class PopupWindow:
     # --- ウィンドウスレッド ----------------------------------------------
     def _run(self) -> None:
         u = self._u
+        set_thread_dpi_aware()  # プロセス全体の設定に失敗していても、このスレッドは物理ピクセルで扱う
         try:
             hinst = self._k.GetModuleHandleW(None)
             wc = WNDCLASSEXW()
@@ -355,8 +357,9 @@ class PopupWindow:
         work = work_area(self._u, apt)
         h = min(h, work.height)
         x, y = place_popup(anchor, (w, h), work, gap)
-        self._u.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
         self._u.InvalidateRect(hwnd, None, True)
+        self._u.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        self._u.UpdateWindow(hwnd)  # 表示直後に前回の内容が一瞬見えないよう、すぐ描き直す
 
     def _paint(self, hwnd) -> None:
         ps = PAINTSTRUCT()
@@ -391,14 +394,27 @@ class PopupWindow:
 def set_process_dpi_aware() -> None:
     """座標を物理ピクセルで扱えるよう、プロセスを Per-Monitor DPI 対応にする（ウィンドウ作成前に呼ぶ）。"""
     try:
-        u = ctypes.WinDLL("user32")
+        u = ctypes.WinDLL("user32", use_last_error=True)
         u.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
         u.SetProcessDpiAwarenessContext.restype = wt.BOOL
         if u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
             return
+        log.warning("DPI 対応の設定に失敗しました (error=%d)。ポップアップの位置がずれることがあります",
+                    ctypes.get_last_error())
     except (OSError, AttributeError):
         pass
     try:
         ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+    except (OSError, AttributeError):
+        pass
+
+
+def set_thread_dpi_aware() -> None:
+    """呼び出したスレッドだけを Per-Monitor DPI 対応にする（ウィンドウ・座標を扱うスレッドの先頭で呼ぶ）。"""
+    try:
+        u = ctypes.WinDLL("user32")
+        u.SetThreadDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+        u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     except (OSError, AttributeError):
         pass

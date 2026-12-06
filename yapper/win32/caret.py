@@ -64,6 +64,8 @@ def _user32():
     u.GetGUIThreadInfo.restype = wt.BOOL
     u.ClientToScreen.argtypes = (wt.HWND, ctypes.POINTER(wt.POINT))
     u.ClientToScreen.restype = wt.BOOL
+    u.GetClientRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
+    u.GetClientRect.restype = wt.BOOL
     return u
 
 
@@ -106,6 +108,12 @@ def _system_caret(u) -> Optional[Rect]:
         return None
     rc = gti.rcCaret
     if gti.hwndCaret and rc.bottom > rc.top:
+        # 実際の位置と関係ない固定位置を返すアプリがあるので、ウィンドウ内に収まっているかだけ確かめる
+        client = wt.RECT()
+        if u.GetClientRect(gti.hwndCaret, ctypes.byref(client)):
+            inside = (client.left <= rc.left <= client.right + 2) and (client.top <= rc.top <= client.bottom + 2)
+            if not inside:
+                return None
         p1 = _client_to_physical(u, gti.hwndCaret, rc.left, rc.top)
         p2 = _client_to_physical(u, gti.hwndCaret, rc.right, rc.bottom)
         return Rect(p1.x, p1.y, max(p1.x, p2.x), max(p1.y + 1, p2.y))
@@ -167,6 +175,9 @@ def find_caret(timeout: float = 0.2) -> Optional[Rect]:
 
     def work():
         try:
+            from .popup_window import set_thread_dpi_aware
+
+            set_thread_dpi_aware()
             u = _user32()
             r = _system_caret(u)
             if r is None:

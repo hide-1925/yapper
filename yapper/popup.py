@@ -146,6 +146,8 @@ class PopupSink:
             if self._current != sid:
                 return  # 取得している間に終わった／取り消された
             status, text = self._shown(sid)
+            if self._passive:
+                status, text = STATUS_EMPTY, ""
             self.view.present(anchor, status, text)
 
     def recording_stopped(self, sid: int) -> None:
@@ -186,11 +188,12 @@ class PopupSink:
                 if self.inserter is not None and last is not None:
                     self.inserter.emit(TextChunk(sid, last.index, text, last.segment, last.result, self.clock()))
                 self.inserted.append((sid, text))
-                log.info("入力 s%d: %d 文字%s", sid, len(text), f"「{text}」" if self.log_transcripts else "")
-                return
-            if showing:
+            elif showing:
                 self._passive = True
                 self.view.update(STATUS_EMPTY, "")
+        if text:
+            log.info("入力 s%d: %d 文字%s", sid, len(text), f"「{text}」" if self.log_transcripts else "")
+            return
         if showing:
             timer = threading.Timer(self.empty_hold_s, self._hide_if_current, args=(sid,))
             timer.daemon = True
