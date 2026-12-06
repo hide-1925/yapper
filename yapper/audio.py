@@ -169,7 +169,7 @@ class MicrophoneRecorder:
         last_err: Optional[Exception] = None
         rates = [float(SAMPLE_RATE)]
         try:
-            info = sd.query_devices(device if device is not None else sd.default.device[0], "input")
+            info = sd.query_devices(device, "input")  # device=None なら既定の入力デバイス
             default_rate = float(info["default_samplerate"])
             if default_rate != SAMPLE_RATE:
                 rates.append(default_rate)
@@ -178,6 +178,7 @@ class MicrophoneRecorder:
         for rate in rates:
             # コールバックが走り出す前にリサンプラを用意しておく
             self._resampler = StreamingResampler(rate, SAMPLE_RATE)
+            stream = None
             try:
                 blocksize = int(round(FRAME_SAMPLES * rate / SAMPLE_RATE))
                 stream = sd.InputStream(
@@ -190,6 +191,11 @@ class MicrophoneRecorder:
                 )
                 stream.start()
             except Exception as e:  # noqa: BLE001
+                if stream is not None:  # 開けたが開始できなかった場合はデバイスを掴んだままにしない
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001
+                        pass
                 last_err = e
                 log.debug("%sHz での入力ストリームを開けませんでした: %s", rate, e)
                 continue

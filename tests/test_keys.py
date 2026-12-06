@@ -60,3 +60,19 @@ def test_mask_for_alt():
     ev = build_paste_events([VK_LCONTROL, V], [VK_LMENU], [VK_LMENU])
     assert ev[0] == (MASK_VK, False)
     assert ev[-1] == (MASK_VK, True)
+
+
+def test_clipboard_snapshot_plan():
+    from yapper.win32.clipboard import plan_snapshot
+
+    # Excel のセル範囲コピーを模したもの: テキストがあるので画像・OLE 内部形式は退避しない
+    excel = [(0xC123, "DataObject"), (13, ""), (1, ""), (0xC200, "HTML Format"), (0xC201, "Rich Text Format"),
+             (0xC202, "Ole Private Data"), (8, ""), (17, ""), (2, ""), (14, ""), (0xC300, "PNG"), (0xC400, "Csv")]
+    assert plan_snapshot(excel) == [13, 1, 0xC200, 0xC201, 0xC400]
+    # 画像だけのコピー（スクリーンショット等）は画像を退避する
+    image = [(8, ""), (17, ""), (2, ""), (0xC300, "PNG")]
+    assert plan_snapshot(image) == [8, 17, 0xC300]
+    # ファイルのコピー（CF_HDROP）
+    files = [(15, ""), (0xC500, "Shell IDList Array"), (0xC501, "FileName")]
+    assert plan_snapshot(files) == [15, 0xC500, 0xC501]
+    assert plan_snapshot([]) == []

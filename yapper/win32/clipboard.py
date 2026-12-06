@@ -3,10 +3,11 @@
 pyperclip はテキストしか扱えないため、元の内容が画像やファイル一覧でも
 戻せるように Win32 API を直接使う。
 
-- 退避: クリップボードにある全形式のうち、HGLOBAL で表されるもの
+- 退避: クリップボードにある形式のうち、HGLOBAL で表されるもの
   （テキスト、HTML、RTF、DIB 画像、ファイル一覧 CF_HDROP など）のバイト列を
-  列挙順のまま保存する。GDI ハンドル系（CF_BITMAP 等）は保存しないが、
-  画像は CF_DIB / CF_DIBV5 として保存されるので、Windows が CF_BITMAP を自動合成する。
+  列挙順のまま保存する。GDI ハンドル系（CF_BITMAP 等）と OLE の内部形式は保存しない。
+  画像だけのコピーは CF_DIB / CF_DIBV5 として保存するので、Windows が CF_BITMAP を自動合成する。
+  テキストを含むコピーでは画像形式を保存しない（plan_snapshot 参照）。
 - 書き込み: CF_UNICODETEXT に加えて、Windows のクリップボード履歴・クラウド同期に
   載せないための形式 (CanIncludeInClipboardHistory / CanUploadToCloudClipboard = 0) を付ける。
 - 復元: 書き込み後にクリップボードが他から変更されていない場合（シーケンス番号が同じ）
@@ -42,6 +43,37 @@ _SKIP_FORMATS = {
 
 def _skip_format(fmt: int) -> bool:
     return fmt in _SKIP_FORMATS or 0x0200 <= fmt <= 0x03FF  # CF_PRIVATE*/CF_GDIOBJ*
+
+
+# OLE の内部形式。中身は元アプリのデータオブジェクトを指すので、バイト列で戻すと
+# 既に存在しないオブジェクトを参照させてしまう。戻さなくても OLE は通常の形式から組み立て直す。
+_OLE_PRIVATE_NAMES = {"dataobject", "ole private data"}
+CF_TEXT, CF_TIFF, CF_DIB, CF_DIBV5 = 1, 6, 8, 17
+_TEXT_FORMATS = {CF_TEXT, CF_UNICODETEXT}
+_IMAGE_FORMATS = {CF_TIFF, CF_DIB, CF_DIBV5}
+_IMAGE_NAMES = {"png", "jfif", "gif", "image/png", "image/jpeg", "image/gif", "image/bmp", "image/tiff"}
+
+MAX_FORMAT_BYTES = 64 * 1024 * 1024
+MAX_TOTAL_BYTES = 128 * 1024 * 1024
+
+
+def plan_snapshot(formats: List[Tuple[int, str]]) -> List[int]:
+    """退避する形式を選ぶ（純粋関数・テスト対象）。formats は (形式番号, 登録名) の列挙順。
+
+    テキストがあるときは画像形式を退避しない。Excel のセル範囲や Word の文章のコピーでは、
+    画像は「要求されたら描く」遅延レンダリングになっていることが多く、退避のために要求すると
+    範囲全体の描画が走って数秒〜固まることがあるため（テキスト・HTML・RTF 等は戻る）。
+    """
+    has_text = any(f in _TEXT_FORMATS for f, _ in formats)
+    out = []
+    for fmt, name in formats:
+        lname = (name or "").lower()
+        if _skip_format(fmt) or lname in _OLE_PRIVATE_NAMES:
+            continue
+        if has_text and (fmt in _IMAGE_FORMATS or lname in _IMAGE_NAMES):
+            continue
+        out.append(fmt)
+    return out
 
 
 @dataclass
@@ -85,6 +117,8 @@ class WindowsClipboard:
         u.GetClipboardSequenceNumber.restype = wt.DWORD
         u.RegisterClipboardFormatW.argtypes = (wt.LPCWSTR,)
         u.RegisterClipboardFormatW.restype = wt.UINT
+        u.GetClipboardFormatNameW.argtypes = (wt.UINT, wt.LPWSTR, ctypes.c_int)
+        u.GetClipboardFormatNameW.restype = ctypes.c_int
         u.CreateWindowExW.argtypes = (wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
                                       ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID)
         u.CreateWindowExW.restype = wt.HWND
@@ -122,9 +156,16 @@ class WindowsClipboard:
             self._u.DestroyWindow(hwnd)
 
     # --- 低レベル ------------------------------------------------------
-    def _read_hglobal(self, handle) -> Optional[bytes]:
+    def _format_name(self, fmt: int) -> str:
+        if fmt < 0xC000:  # 登録形式 (0xC000〜) 以外は名前を持たない
+            return ""
+        buf = ctypes.create_unicode_buffer(256)
+        n = self._u.GetClipboardFormatNameW(fmt, buf, len(buf))
+        return buf.value if n > 0 else ""
+
+    def _read_hglobal(self, handle, max_bytes: int = MAX_FORMAT_BYTES) -> Optional[bytes]:
         size = self._k.GlobalSize(handle)
-        if not size:
+        if not size or size > max_bytes:
             return None
         ptr = self._k.GlobalLock(handle)
         if not ptr:
@@ -168,20 +209,29 @@ class WindowsClipboard:
         snap = ClipboardSnapshot()
         hwnd = self._open()
         try:
+            # 列挙だけでは中身の描画（遅延レンダリング）は起きない
+            formats = []
             fmt = self._u.EnumClipboardFormats(0)
             while fmt:
-                if _skip_format(fmt):
-                    snap.skipped.append(fmt)
-                else:
-                    handle = self._u.GetClipboardData(fmt)
-                    data = self._read_hglobal(handle) if handle else None
-                    if data is not None:
-                        snap.items.append((fmt, data))
-                    else:
-                        snap.skipped.append(fmt)
+                formats.append((fmt, self._format_name(fmt)))
                 fmt = self._u.EnumClipboardFormats(fmt)
+            wanted = plan_snapshot(formats)
+            total = 0
+            for fmt, _name in formats:
+                if fmt not in wanted:
+                    snap.skipped.append(fmt)
+                    continue
+                handle = self._u.GetClipboardData(fmt)
+                data = self._read_hglobal(handle, min(MAX_FORMAT_BYTES, MAX_TOTAL_BYTES - total)) if handle else None
+                if data is None:
+                    snap.skipped.append(fmt)
+                    continue
+                snap.items.append((fmt, data))
+                total += len(data)
         finally:
             self._close(hwnd)
+        if snap.skipped:
+            log.debug("退避しなかったクリップボード形式: %s", snap.skipped)
         return snap
 
     def set_text(self, text: str, exclude_from_history: bool = True) -> int:

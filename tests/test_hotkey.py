@@ -130,3 +130,82 @@ def test_force_release():
     t.force_release()
     assert r.events == ["press", "release"]
     assert not t.is_down(VK_LCONTROL)
+
+
+VK_L = 0x4C
+VK_F13 = 0x7C
+
+
+def test_stale_keys_after_lock_screen_do_not_trigger():
+    """Win+L でロックすると解放イベントが届かない。後で Ctrl だけ押しても録音を始めない。"""
+    os_down = set()
+    r = Rec()
+    t = r.tracker(os_key_is_down=lambda vk: vk in os_down)
+    t.handle(VK_LWIN, True, 0.0)
+    t.handle(VK_L, True, 0.1)  # ここで画面がロックされ、以降の解放はフックに届かない
+    assert VK_LWIN in t.pressed
+    # 解除後: OS 上は Win も L も離されている
+    t.handle(VK_LCONTROL, True, 10.0)
+    assert r.events == []
+    assert VK_LWIN not in t.pressed
+    t.handle(VK_LCONTROL, False, 10.1)
+    # 普通に押せば動く
+    os_down |= {VK_LCONTROL}
+    t.handle(VK_LCONTROL, True, 11.0)
+    os_down |= {VK_LWIN}
+    t.handle(VK_LWIN, True, 11.1)
+    assert r.events == ["press"]
+
+
+def test_suppressed_keys_are_not_checked_against_os_state():
+    r = Rec()
+    # F13 はフックで握りつぶすので OS は押下を知らない
+    t = r.tracker("ctrl+f13", os_key_is_down=lambda vk: vk == VK_LCONTROL)
+    assert t.os_state_unreliable_vks == frozenset({VK_F13})
+    t.handle(VK_F13, True, 0.0)
+    t.handle(VK_LCONTROL, True, 0.1)
+    assert r.events == ["press"]
+
+
+class _Data:
+    def __init__(self, vk, flags=0, extra=None):
+        self.vkCode, self.flags, self.dwExtraInfo = vk, flags, extra
+
+
+class _Suppressed(Exception):
+    pass
+
+
+class _FakeListener:
+    def suppress_event(self):
+        raise _Suppressed()
+
+
+def test_hook_filter_ignores_only_own_injected_keys():
+    from yapper.hotkey import LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, YAPPER_EXTRA_INFO, WindowsKeyboardHook
+
+    r = Rec()
+    hook = WindowsKeyboardHook(r.tracker("ctrl+win"))
+    # yapper 自身が送った Ctrl は無視
+    assert hook._filter(WM_KEYDOWN, _Data(VK_LCONTROL, LLKHF_INJECTED, YAPPER_EXTRA_INFO)) is False
+    assert VK_LCONTROL not in hook.tracker.pressed
+    # 他のツールのキー割り当て（CapsLock→Ctrl 等）は送出キーでもユーザー操作として扱う
+    hook._filter(WM_KEYDOWN, _Data(VK_LCONTROL, LLKHF_INJECTED, 0x1234))
+    hook._filter(WM_KEYDOWN, _Data(VK_LWIN))
+    assert r.events == ["press"]
+    hook._filter(WM_KEYUP, _Data(VK_LWIN))
+    assert r.events == ["press", "release"]
+
+
+def test_hook_filter_suppresses_non_modifier_hotkey():
+    from yapper.hotkey import WM_KEYDOWN, WM_KEYUP, WindowsKeyboardHook
+
+    r = Rec()
+    hook = WindowsKeyboardHook(r.tracker("f13"))
+    hook._listener = _FakeListener()
+    with pytest.raises(_Suppressed):
+        hook._filter(WM_KEYDOWN, _Data(VK_F13))
+    with pytest.raises(_Suppressed):
+        hook._filter(WM_KEYUP, _Data(VK_F13))
+    assert r.events == ["press", "release"]
+    assert hook._filter(WM_KEYDOWN, _Data(VK_A)) is False  # 関係ないキーは素通し

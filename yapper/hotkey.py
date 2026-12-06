@@ -4,8 +4,8 @@
 - HotkeyTracker:  キーの押下/解放イベントから「押されている/離された」を判定する
                   純粋な状態機械（OS 非依存なのでテスト可能）
 - WindowsKeyboardHook: pynput の低レベルキーボードフック (WH_KEYBOARD_LL) で
-                  物理キーのイベントだけを HotkeyTracker に渡す。
-                  自分で送出したキー（貼り付けの Ctrl+V 等, injected フラグ付き）は無視する。
+                  ユーザーのキー操作だけを HotkeyTracker に渡す。
+                  自分で送出したキー（貼り付けの Ctrl+V 等。dwExtraInfo の目印付き）は無視する。
 """
 
 from __future__ import annotations
@@ -156,8 +156,13 @@ class HotkeyTracker:
         on_cancel: Callable[[], None],
         cancel_window_s: float = 0.3,
         suppress_non_modifiers: bool = True,
+        os_key_is_down: Optional[Callable[[int], bool]] = None,
     ):
         self.spec = spec
+        # OS が把握している現在のキー状態（Windows では GetAsyncKeyState）。
+        # ロック画面や UAC の画面でキーを離すとフックに解放が届かないため、
+        # 録音を始める前に「押されているはず」のキーを OS の状態と突き合わせる。
+        self.os_key_is_down = os_key_is_down
         self.on_press = on_press
         self.on_release = on_release
         self.on_cancel = on_cancel
@@ -172,6 +177,26 @@ class HotkeyTracker:
 
     def is_down(self, vk: int) -> bool:
         return vk in self.pressed
+
+    @property
+    def os_state_unreliable_vks(self) -> FrozenSet[int]:
+        """フックで握りつぶすキーは OS のキー状態に反映されないので、OS には問い合わせない。"""
+        return self.spec.non_modifier_vks if self.suppress_non_modifiers else frozenset()
+
+    def _prune_stale(self, current_vk: int) -> None:
+        """解放を取りこぼして押されたままになっているキーを、OS の状態を見て取り除く。"""
+        if self.os_key_is_down is None:
+            return
+        skip = self.os_state_unreliable_vks
+        for vk in list(self.pressed & self.spec.all_vks):
+            # 今まさに処理中のキーは、フックの中ではまだ OS の状態に反映されていない
+            if vk == current_vk or vk in skip:
+                continue
+            try:
+                if not self.os_key_is_down(vk):
+                    self.pressed.discard(vk)
+            except Exception:  # noqa: BLE001
+                return
 
     def handle(self, vk: int, down: bool, t: Optional[float] = None) -> bool:
         """1 つのキーイベントを処理する。戻り値 True ならそのイベントを握りつぶす。"""
@@ -192,6 +217,8 @@ class HotkeyTracker:
             else:
                 self.pressed.discard(vk)
 
+            if down and not self.active and vk in self.spec.all_vks:
+                self._prune_stale(vk)
             now_ok = self.spec.satisfied_by(self.pressed)
             if self._blocked and not (self.pressed & self.spec.all_vks):
                 self._blocked = False
@@ -235,10 +262,12 @@ class HotkeyTracker:
 WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
 LLKHF_LOWER_IL_INJECTED = 0x02
 LLKHF_INJECTED = 0x10
+# yapper が SendInput で送るイベントに付ける目印（KEYBDINPUT.dwExtraInfo）
+YAPPER_EXTRA_INFO = 0x59415050  # "YAPP"
 
 
 class WindowsKeyboardHook:
-    """pynput の Listener を「イベントフィルタ」として使い、物理キーだけを tracker に渡す。"""
+    """pynput の Listener を「イベントフィルタ」として使い、ユーザーのキー操作だけを tracker に渡す。"""
 
     def __init__(self, tracker: HotkeyTracker):
         self.tracker = tracker
@@ -248,8 +277,10 @@ class WindowsKeyboardHook:
     def _filter(self, msg, data) -> bool:
         # ここで例外を出すと pynput のリスナーが止まるので、必ず握りつぶす
         try:
-            if data.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED):
-                return False  # 自分や他アプリが送出したキーは無視（OS には素通し）
+            if (data.dwExtraInfo or 0) == YAPPER_EXTRA_INFO:
+                return False  # 自分で送ったキー（貼り付け・マスクキー）は無視（OS には素通し）
+            # PowerToys や AutoHotkey のキー割り当て（例: CapsLock→Ctrl）は「送出された」キーとして
+            # 届くが、ユーザーの操作なので物理キーと同じに扱う。
             if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 down = True
             elif msg in (WM_KEYUP, WM_SYSKEYUP):

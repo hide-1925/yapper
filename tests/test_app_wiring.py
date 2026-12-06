@@ -165,3 +165,26 @@ def test_hotkey_to_paste_end_to_end(patched):
     assert keys.document == "一つ目の文です。二つ目の文です。"
     assert clip.content == "ユーザーの元のクリップボード"
     app.shutdown()
+
+
+def test_non_modifier_hotkey_is_not_cut_by_watchdog(patched, monkeypatch):
+    """F13 のようにフックで握りつぶすキーは OS のキー状態に出ない。それでも録音が切れないこと。"""
+    clip = patched
+    monkeypatch.setattr(FakeKeySender, "is_down", lambda self, vk: False)  # OS は F13 の押下を知らない
+    cfg = config_from_dict({
+        "logging": {"dir": ""}, "feedback": {"sounds": False}, "hotkey": {"combo": "f13"},
+        "audio": {"tail_ms": 50}, "output": {"restore_delay_ms": 50},
+    })
+    FakeRecorder.script = silence_frames(0.2)
+    app = App(cfg, use_tray=False)
+    app._build()
+    keys = FakeKeySender.instances[0]
+    tracker = FakeHook.instances[0].tracker
+    keys.tracker, keys.clipboard = tracker, clip
+    assert tracker.handle(0x7C, True) is True  # F13 は他のアプリに渡さない
+    time.sleep(1.2)  # ウォッチドッグの判定（0.25 秒 × 2 回）を何度も跨ぐ
+    assert app.engine.state == "recording"
+    assert app.controller.state == "recording"
+    tracker.handle(0x7C, False)
+    assert app.engine.wait_idle(5.0)
+    app.shutdown()

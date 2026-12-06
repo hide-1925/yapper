@@ -30,6 +30,7 @@ from ..hotkey import (
     VK_RSHIFT,
     VK_RWIN,
     WIN_VKS,
+    YAPPER_EXTRA_INFO,
     parse_key_token,
 )
 
@@ -41,7 +42,6 @@ KEYEVENTF_KEYUP = 0x0002
 MAPVK_VK_TO_VSC = 0
 
 MASK_VK = 0xE8  # 未割り当ての仮想キー
-YAPPER_EXTRA_INFO = 0x59415050  # "YAPP": 自分が送ったイベントの目印
 
 # 拡張キー（KEYEVENTF_EXTENDEDKEY が必要なもの）
 EXTENDED_VKS = frozenset(

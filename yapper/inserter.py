@@ -137,6 +137,8 @@ class PasteInserter:
                 pasted_at = self.clock()
                 self.pastes += 1
                 if restored and self.physically_down is not None:
+                    # 送出の直前に物理キーが離されていた場合に、押し直したキーが残らないようにする
+                    self.keys.release_if_not_held(restored, self.physically_down)
                     time.sleep(0.03)
                     self.keys.release_if_not_held(restored, self.physically_down)
                 latencies = ", ".join(f"s{c.session_id}#{c.index}:{pasted_at - c.segment.cut_at:.2f}s" for c in chunks)

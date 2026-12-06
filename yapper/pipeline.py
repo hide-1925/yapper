@@ -77,6 +77,7 @@ class DictationEngine:
         self._frames_q: "queue.Queue" = queue.Queue()
         self._seg_q: "queue.Queue" = queue.Queue()
         self._lock = threading.Lock()
+        self._notify_lock = threading.Lock()
         self._next_session = 1
         self._recording_session: Optional[int] = None
         self._busy: Set[int] = set()
@@ -116,20 +117,23 @@ class DictationEngine:
         return self._state
 
     def _update_state(self) -> None:
-        with self._lock:
-            if self._recording_session is not None:
-                st = "recording"
-            elif self._busy:
-                st = "transcribing"
-            else:
-                st = "idle"
-            changed = st != self._state
-            self._state = st
-        if changed and self.on_state is not None:
-            try:
-                self.on_state(st)
-            except Exception:  # noqa: BLE001
-                log.exception("状態通知でエラー")
+        # 判定と通知を 1 つのロックで直列化し、古い状態が後から通知されて表示が食い違うのを防ぐ。
+        # on_state はすぐ戻る処理（トレイへの記録だけ）であること。
+        with self._notify_lock:
+            with self._lock:
+                if self._recording_session is not None:
+                    st = "recording"
+                elif self._busy:
+                    st = "transcribing"
+                else:
+                    st = "idle"
+                changed = st != self._state
+                self._state = st
+            if changed and self.on_state is not None:
+                try:
+                    self.on_state(st)
+                except Exception:  # noqa: BLE001
+                    log.exception("状態通知でエラー")
 
     # --- 録音セッション --------------------------------------------------
     def begin_session(self) -> int:

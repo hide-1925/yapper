@@ -75,6 +75,52 @@ def add_nvidia_dll_dirs() -> List[str]:
     return added
 
 
+# Windows 版 CTranslate2 が GPU 推論で読み込む DLL。見つからないまま CUDA で推論すると、
+# 例外ではなくプロセスごと落ちることがあるので、事前に確かめてから CUDA を試す。
+_CUDA_DLLS = ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn_ops64_9.dll", "cudnn_cnn64_9.dll")
+
+
+def _dll_loadable(name: str) -> bool:
+    import ctypes
+
+    try:
+        ctypes.WinDLL(name)
+        return True
+    except OSError:
+        pass
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = Path(d) / name
+        if d and cand.is_file():
+            try:
+                ctypes.WinDLL(str(cand))
+                return True
+            except OSError:
+                return False
+    return False
+
+
+def missing_cuda_dlls() -> List[str]:
+    """GPU 推論に必要な DLL のうち読み込めないもの（Windows 以外では常に空）。"""
+    if sys.platform != "win32":
+        return []
+    return [name for name in _CUDA_DLLS if not _dll_loadable(name)]
+
+
+def pick_cuda_compute_type(requested: str) -> str:
+    if requested != "auto":
+        return requested
+    try:
+        import ctranslate2
+
+        supported = set(ctranslate2.get_supported_compute_types("cuda"))
+    except Exception:  # noqa: BLE001
+        return "float16"
+    for ct in ("float16", "int8_float16", "int8_float32", "int8", "float32"):
+        if ct in supported:
+            return ct
+    return "float32"
+
+
 # ----------------------------------------------------------------------------
 # モデルの場所
 # ----------------------------------------------------------------------------
@@ -178,8 +224,18 @@ class WhisperTranscriber:
                 n_cuda = ctranslate2.get_cuda_device_count()
             except Exception as e:  # noqa: BLE001
                 log.debug("CUDA デバイスの確認に失敗: %s", e)
-            if n_cuda > 0 or want == "cuda":
-                cands.append(("cuda", "float16" if ct == "auto" else ct))
+            missing = missing_cuda_dlls() if (n_cuda > 0 or want == "cuda") else []
+            if missing and want == "auto":
+                log.warning(
+                    "GPU 用の DLL が見つからないため CPU で動作します: %s "
+                    "（`pip install -r requirements-gpu.txt` で入ります。asr.device: cuda なら確認を飛ばして試します）",
+                    ", ".join(missing),
+                )
+            elif n_cuda > 0 or want == "cuda":
+                if missing:
+                    log.warning("GPU 用の DLL が見つかりませんが、asr.device: cuda の指定どおり試します: %s",
+                                ", ".join(missing))
+                cands.append(("cuda", pick_cuda_compute_type(ct)))
             elif want == "auto":
                 log.info("CUDA 対応 GPU が見つからないため CPU で動作します")
         if want in ("auto", "cpu") or not cands:

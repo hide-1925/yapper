@@ -64,8 +64,9 @@ output:
   paste_shortcut: "ctrl+v"   # 端末などで効かない場合は "shift+insert"
   restore_clipboard: true
   # 貼り付けキーを送ってからクリップボードを元に戻すまでの待ち時間。
-  # 重いアプリで「元のクリップボードの内容が貼られる」場合は 500〜800 に増やす
-  restore_delay_ms: 300
+  # 重いアプリやリモートデスクトップ・仮想マシンで「元のクリップボードの内容が貼られる」場合は
+  # 1000 以上に増やすか、restore_clipboard: false にする
+  restore_delay_ms: 500
   # 一時的に使うテキストを Windows のクリップボード履歴（Win+V）とクラウド同期に載せない
   exclude_from_clipboard_history: true
   release_held_modifiers: true

@@ -119,7 +119,7 @@ class OutputConfig:
     # 貼り付け後に元のクリップボード内容を戻す。
     restore_clipboard: bool = True
     # 貼り付けキー送出から復元までの待ち時間（貼り付け先アプリが読み終わるまで）。
-    restore_delay_ms: int = 300
+    restore_delay_ms: int = 500
     # 一時的に入れたテキストを Windows のクリップボード履歴/クラウド同期に載せない。
     exclude_from_clipboard_history: bool = True
     # 録音中（ホットキーの修飾キーが押されたまま）に貼り付けるとき、修飾キーを

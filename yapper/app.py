@@ -94,7 +94,7 @@ class RecordingController:
                 ev, t = "tick", self.clock()
             try:
                 if ev == "quit":
-                    self._finish(cancel=False)
+                    self._finish(cancel=True)  # 終了操作中の録音は入力しない
                     self._running = False
                 elif ev == "press":
                     self._handle_press(t)
@@ -114,6 +114,10 @@ class RecordingController:
             self._finish(cancel=False)
         if self.state != "idle":
             return
+        if self.tap_mask is not None and self.spec.uses_win_or_alt:
+            # Win/Alt を離したときにスタートメニューやメニューバーが開かないよう、
+            # マイクを開く（時間がかかることがある）より先に送る
+            self.tap_mask()
         self.engine.begin_session()
         try:
             self.recorder.start()
@@ -128,9 +132,6 @@ class RecordingController:
         self._pressed_at = t
         self._next_watchdog = self.clock() + self.WATCHDOG_INTERVAL
         self._watchdog_misses = 0
-        if self.tap_mask is not None and self.spec.uses_win_or_alt:
-            # Win を離したときにスタートメニューが開かないようにする
-            self.tap_mask()
         self.feedback.play("start")
 
     def _handle_release(self, t: float) -> None:
@@ -251,7 +252,15 @@ class App:
             on_cancel=lambda: holder["c"].on_cancel(),
             cancel_window_s=cfg.hotkey.cancel_if_other_key_within_ms / 1000.0,
             suppress_non_modifiers=cfg.hotkey.suppress_non_modifier_keys,
+            os_key_is_down=keys.is_down,
         )
+
+        def hotkey_key_is_down(vk: int) -> bool:
+            # フックで握りつぶすキー（f13 など）は OS のキー状態に反映されないので、
+            # フックで見た状態を使う。修飾キーは OS の状態（取りこぼしに強い）を使う。
+            if vk in tracker.os_state_unreliable_vks:
+                return tracker.is_down(vk)
+            return keys.is_down(vk)
 
         if self.dry_run:
             sink = ConsoleSink()
@@ -274,7 +283,7 @@ class App:
 
         self.controller = RecordingController(
             cfg, self.engine, self.recorder, self.feedback, spec,
-            tap_mask=keys.tap_mask, key_is_down=keys.is_down, force_release=tracker.force_release,
+            tap_mask=keys.tap_mask, key_is_down=hotkey_key_is_down, force_release=tracker.force_release,
             on_error=self._on_error,
         )
         holder["c"] = self.controller
@@ -300,7 +309,6 @@ class App:
                 log_dir = str(self.cfg.resolve_path(self.cfg.logging.dir)) if self.cfg.logging.dir else None
                 self.tray = TrayIcon(
                     self.cfg.hotkey.combo,
-                    on_quit=self.shutdown,
                     sounds_enabled=lambda: self.feedback.enabled,
                     toggle_sounds=self._toggle_sounds,
                     log_dir=log_dir,
@@ -310,6 +318,7 @@ class App:
                 log.warning("タスクトレイを使えないため、コンソールで動作します: %s", e)
                 self.tray = None
         if self.tray is not None:
+            # 「終了」はトレイのメッセージループを止めるだけ。後片付けはループを抜けた後にここで行う
             self.tray.run(setup=lambda: threading.Thread(target=self._setup, daemon=True).start())
             self.shutdown()
             return 0
@@ -331,6 +340,8 @@ class App:
             return
         self._stopped.set()
         log.info("終了処理中…")
+        if self.tray is not None:
+            self.tray.stop()
         for name, fn in (
             ("hook", lambda: self.hook and self.hook.stop()),
             ("controller", lambda: self.controller and self.controller.stop()),

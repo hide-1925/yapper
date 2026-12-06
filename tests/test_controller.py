@@ -99,7 +99,7 @@ def test_press_during_tail_starts_new_session():
     c.on_press()
     assert wait_for(lambda: eng.calls == ["begin", ("end", False), "begin"])
     c.stop()
-    assert eng.calls[-1] == ("end", False)
+    assert eng.calls[-1] == ("end", True)  # 終了時に録音中だった分は取り消す
 
 
 def test_mic_failure_reports_error():
@@ -136,3 +136,28 @@ def test_no_mask_for_hotkey_without_win_or_alt():
     assert wait_for(lambda: rec.calls == ["start"])
     assert masks == []
     c.stop()
+
+
+def test_mask_is_sent_before_microphone_opens():
+    order = []
+    cfg = config_from_dict({"logging": {"dir": ""}})
+
+    class Rec(FakeRecorder):
+        def start(self):
+            order.append("mic")
+            raise RuntimeError("no mic")
+
+    c = RecordingController(cfg, FakeEngine(), Rec(), FakeFeedback(), HotkeySpec.parse("ctrl+win"),
+                            tap_mask=lambda: order.append("mask"))
+    c.start()
+    c.on_press()
+    assert wait_for(lambda: order == ["mask", "mic"])
+    c.stop()
+
+
+def test_quit_while_recording_discards():
+    c, rec, eng, fb, _ = make()
+    c.on_press()
+    assert wait_for(lambda: rec.calls == ["start"])
+    c.stop()
+    assert eng.calls == ["begin", ("end", True)]
