@@ -24,7 +24,21 @@
 
 ## セットアップ
 
-PowerShell で、リポジトリを置きたいフォルダに移動してから実行します。
+### かんたんセットアップ
+
+リポジトリを取得したら、`scripts\setup.bat` をダブルクリックするだけで、下の 1〜4（仮想環境・パッケージ・
+GPU 用パッケージ（NVIDIA の GPU があれば）・モデルのダウンロード・動作チェック）をまとめて行います。
+PowerShell の「スクリプトの実行が無効」の設定にも影響されません。
+
+```powershell
+cd $HOME
+git clone https://github.com/hide-1925/yapper.git
+cd yapper
+.\scripts\setup.bat
+```
+
+手順を一つずつ実行したい場合は以下のとおりです。PowerShell で、リポジトリを置きたいフォルダ
+（例: `cd $HOME`。`C:\WINDOWS\System32` にはフォルダを作れません）に移動してから実行します。
 
 ### 1. 取得と仮想環境
 
