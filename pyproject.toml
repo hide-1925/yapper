@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yapper"
+version = "0.1.0"
+description = "Fully offline, pseudo-streaming voice input for Windows (faster-whisper + Silero VAD)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "faster-whisper>=1.1.0",
+    "numpy>=1.24",
+    "sounddevice>=0.4.6",
+    "pynput>=1.7.6",
+    "pystray>=0.19",
+    "Pillow>=9.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+gpu = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+yapper = "yapper.cli:main"
+
+[project.gui-scripts]
+yapperw = "yapper.cli:main"
+
+[tool.setuptools]
+packages = ["yapper", "yapper.win32"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

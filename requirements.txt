@@ -1,0 +1,8 @@
+# yapper の実行に必要なパッケージ（Python 3.11 以上）
+faster-whisper>=1.1.0   # 音声認識 (CTranslate2)。Silero VAD のモデルも同梱
+numpy>=1.24
+sounddevice>=0.4.6      # マイク入力 (PortAudio)
+pynput>=1.7.6           # ホットキー（低レベルキーボードフック）
+pystray>=0.19           # タスクトレイ
+Pillow>=9.0             # トレイアイコンの描画
+PyYAML>=6.0             # 設定ファイル

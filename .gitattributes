@@ -1,0 +1,2 @@
+# Windows のバッチファイルは CRLF・cp932 のまま保持する（変換しない）
+*.bat -text

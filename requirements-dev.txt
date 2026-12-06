@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=7
+# scripts/make_test_audio.py（テスト用の日本語音声合成。オフライン動作）
+pyopenjtalk-plus

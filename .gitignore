@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# ローカルに置くモデル（数百MB〜数GB）とログ
+models/*
+!models/README.md
+logs/
+test_audio/

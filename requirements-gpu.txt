@@ -1,0 +1,5 @@
+# NVIDIA GPU (CUDA) で認識する場合に追加で入れる（CUDA Toolkit の別途インストールは不要）。
+# CTranslate2 4.x の Windows 版は cuBLAS 12 (cublas64_12.dll) と cuDNN 9 (cudnn_*64_9.dll) を使う。
+# yapper は起動時に site-packages/nvidia/*/bin を DLL 検索パスへ自動で追加する。
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

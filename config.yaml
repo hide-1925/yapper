@@ -1,0 +1,90 @@
+# yapper 設定ファイル
+# 相対パスはこのファイルのあるフォルダを基準に解決されます。
+# 変更後はアプリを再起動してください。
+
+hotkey:
+  # 押している間だけ録音するキー（"+" 区切り）。
+  # 使える名前: ctrl / shift / alt / win（左右限定は left_ctrl, right_alt など）,
+  #   a〜z, 0〜9, f1〜f24, space, insert, muhenkan, henkan, vk:0x87（仮想キーコード直接）など
+  combo: "ctrl+win"
+  # ホットキーに含まれる修飾キー以外のキー（例: space）を他のアプリに渡さない
+  suppress_non_modifier_keys: true
+  # 押し始めてからこの時間内に他のキーが押されたら、Windows のショートカット操作
+  # （Ctrl+Win+D など）と見なして録音を取り消す。0 で無効
+  cancel_if_other_key_within_ms: 300
+  # これより短い押下は誤操作として無視
+  min_hold_ms: 250
+  # 押しっぱなし事故の保険（秒）
+  max_record_seconds: 600
+
+audio:
+  # 入力デバイス。null で既定のマイク。番号か名前の一部（`python -m yapper devices` で確認）
+  device: null
+  # キーを離した後も少しだけ録音を続ける（語尾の取りこぼし防止）
+  tail_ms: 200
+  # マイクを常時開いておく（押した瞬間の頭切れが減るが、マイク使用中表示が常に出る）
+  keep_stream_open: false
+  preroll_ms: 300
+
+vad:
+  engine: silero          # silero（推奨） / energy（簡易）
+  threshold: 0.5
+  neg_threshold: null     # null なら threshold - 0.15
+  # 何ミリ秒黙ったら文節を確定して入力するか。小さいほど速く細かく出るが精度は下がる
+  min_silence_ms: 500
+  min_speech_ms: 250
+  speech_pad_ms: 200
+  # 文節がこの秒数を超えたら、soft_min_silence_ms の短い間でも区切る（0 で無効）
+  soft_max_segment_seconds: 8
+  soft_min_silence_ms: 250
+  # 黙らずに話し続けてもこの秒数で区切って入力する
+  max_segment_seconds: 20
+
+asr:
+  # モデル名（models/faster-whisper-<名前> を探す）またはモデルフォルダのパス
+  model: "large-v3-turbo"
+  model_dir: "models"
+  device: auto            # auto（GPU があれば GPU） / cuda / cpu
+  compute_type: auto      # auto（GPU: float16 / CPU: int8）
+  language: ja
+  beam_size: 5
+  cpu_threads: 0          # 0 は自動
+  # 同じ録音の中で直前に認識した文を次の文節のヒントにする（表記の一貫性向上）
+  use_previous_text_as_prompt: true
+  previous_text_max_chars: 120
+  # 常に渡すヒント文（語彙や表記の誘導に使える。空でよい）
+  initial_prompt: ""
+  warmup: true
+  # 無音から出がちな定型文（「ご視聴ありがとうございました」等）を捨てる
+  hallucination_filter: true
+  # hallucination_phrases: [...]   # 既定のリストを置き換えたい場合に指定
+
+output:
+  joiner: auto            # 文節のつなぎ文字。auto なら日本語は空文字
+  paste_shortcut: "ctrl+v"   # 端末などで効かない場合は "shift+insert"
+  restore_clipboard: true
+  # 貼り付けキーを送ってからクリップボードを元に戻すまでの待ち時間。
+  # 重いアプリで「元のクリップボードの内容が貼られる」場合は 500〜800 に増やす
+  restore_delay_ms: 300
+  # 一時的に使うテキストを Windows のクリップボード履歴（Win+V）とクラウド同期に載せない
+  exclude_from_clipboard_history: true
+  release_held_modifiers: true
+
+feedback:
+  sounds: true
+  volume: 0.25
+
+logging:
+  level: INFO
+  dir: logs
+  # 認識した本文をログに残すか
+  log_transcripts: true
+
+# 整形レイヤー（フェーズ2で実装予定。現在は設定しても無効）
+postprocess:
+  enabled: false
+  prompt_file: prompts/format_ja.txt
+  dictionary_file: dictionary.yaml
+
+# Python から外部への通信をすべて遮断する安全装置（ループバックのみ許可）
+network_guard: true
