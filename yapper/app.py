@@ -35,9 +35,17 @@ class RecordingController:
         key_is_down: Optional[Callable[[int], bool]] = None,
         force_release: Optional[Callable[[], None]] = None,
         on_error: Optional[Callable[[str], None]] = None,
+        on_session_start: Optional[Callable[[int], None]] = None,
+        on_session_stop: Optional[Callable[[int], None]] = None,
+        on_session_cancelled: Optional[Callable[[int], None]] = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.cfg = cfg
+        # 録音の開始／終了（キーを離した）／取り消しの通知先（ポップアップ表示用）
+        self.on_session_start = on_session_start
+        self.on_session_stop = on_session_stop
+        self.on_session_cancelled = on_session_cancelled
+        self._sid: Optional[int] = None
         self.engine = engine
         self.recorder = recorder
         self.feedback = feedback
@@ -65,6 +73,10 @@ class RecordingController:
 
     def on_cancel(self) -> None:
         self._q.put(("cancel", self.clock()))
+
+    def cancel_by_user(self) -> None:
+        """Esc などでユーザーが取り消した（録音中・尾部録音中なら止めて捨てる）。"""
+        self._q.put(("user_cancel", self.clock()))
 
     # --- ライフサイクル ------------------------------------------------
     def start(self) -> None:
@@ -102,6 +114,8 @@ class RecordingController:
                     self._handle_release(t)
                 elif ev == "cancel":
                     self._handle_cancel("ショートカット操作と判断")
+                elif ev == "user_cancel":
+                    self._handle_cancel("Esc")
                 elif ev == "tick":
                     self._handle_tick()
             except Exception as e:  # noqa: BLE001
@@ -118,11 +132,12 @@ class RecordingController:
             # Win/Alt を離したときにスタートメニューやメニューバーが開かないよう、
             # マイクを開く（時間がかかることがある）より先に送る
             self.tap_mask()
-        self.engine.begin_session()
+        self._sid = self.engine.begin_session()
         try:
             self.recorder.start()
         except Exception as e:  # noqa: BLE001
             self.engine.end_session(cancel=True)
+            self._sid = None
             self.feedback.play("error")
             log.error("録音を開始できません: %s", e)
             if self.on_error:
@@ -133,6 +148,7 @@ class RecordingController:
         self._next_watchdog = self.clock() + self.WATCHDOG_INTERVAL
         self._watchdog_misses = 0
         self.feedback.play("start")
+        self._notify(self.on_session_start, self._sid)
 
     def _handle_release(self, t: float) -> None:
         if self.state != "recording":
@@ -144,6 +160,7 @@ class RecordingController:
         self.feedback.play("stop")
         self.state = "tail"
         self._tail_deadline = self.clock() + self.cfg.audio.tail_ms / 1000.0
+        self._notify(self.on_session_stop, self._sid)
 
     def _handle_cancel(self, why: str) -> None:
         if self.state == "idle":
@@ -159,6 +176,7 @@ class RecordingController:
             if now - self._pressed_at >= self.cfg.hotkey.max_record_seconds:
                 log.warning("録音時間の上限 (%.0f 秒) に達したため録音を終了します", self.cfg.hotkey.max_record_seconds)
                 self.feedback.play("stop")
+                self._notify(self.on_session_stop, self._sid)
                 self._finish(cancel=False)
                 return
             if self.key_is_down is not None and now >= self._next_watchdog:
@@ -179,11 +197,22 @@ class RecordingController:
     def _finish(self, cancel: bool) -> None:
         if self.state == "idle":
             return
+        sid, self._sid = self._sid, None
         try:
             self.recorder.stop()
         finally:
             self.engine.end_session(cancel=cancel)
             self.state = "idle"
+            if cancel:
+                self._notify(self.on_session_cancelled, sid)
+
+    @staticmethod
+    def _notify(cb: Optional[Callable[[int], None]], sid: Optional[int]) -> None:
+        if cb is not None and sid is not None:
+            try:
+                cb(sid)
+            except Exception:  # noqa: BLE001
+                log.exception("録音状態の通知でエラー")
 
 
 class App:
@@ -199,6 +228,9 @@ class App:
         self.inserter = None
         self.hook = None
         self.controller: Optional[RecordingController] = None
+        self.popup = None
+        self.popup_view = None
+        self._esc_swallowed = False
         self._stopped = threading.Event()
         from .feedback import Feedback
 
@@ -262,15 +294,27 @@ class App:
                 return tracker.is_down(vk)
             return keys.is_down(vk)
 
-        if self.dry_run:
-            sink = ConsoleSink()
-        else:
+        inserter = None
+        if not self.dry_run:
             self.inserter = PasteInserter(
                 cfg.output, WindowsClipboard(), keys, paste_vks,
                 physically_down=tracker.is_down, log_transcripts=cfg.logging.log_transcripts,
             )
             self.inserter.start()
-            sink = self.inserter
+            inserter = self.inserter
+
+        if cfg.output.mode == "popup":
+            # 話している間はポップアップに表示し、認識が終わったら全文をまとめて入力する
+            from .popup import PopupSink
+            from .win32 import caret, popup_window
+
+            self.popup_view = popup_window.PopupWindow(cfg.popup)
+            locate = caret.find_caret if cfg.popup.position == "caret" else (lambda: None)
+            self.popup = PopupSink(self.popup_view, inserter, locate, max_chars=cfg.popup.max_chars,
+                                   log_transcripts=cfg.logging.log_transcripts)
+            sink = self.popup
+        else:
+            sink = inserter if inserter is not None else ConsoleSink()
 
         self.engine = DictationEngine(
             cfg, transcriber, sink, create_vad(cfg.vad), processors=build_processors(cfg),
@@ -281,18 +325,56 @@ class App:
         if cfg.audio.keep_stream_open:
             self.recorder.open_persistent()
 
+        popup = self.popup
         self.controller = RecordingController(
             cfg, self.engine, self.recorder, self.feedback, spec,
             tap_mask=keys.tap_mask, key_is_down=hotkey_key_is_down, force_release=tracker.force_release,
             on_error=self._on_error,
+            on_session_start=popup.begin if popup else None,
+            on_session_stop=popup.recording_stopped if popup else None,
+            on_session_cancelled=popup.forget if popup else None,
         )
         holder["c"] = self.controller
         self.controller.start()
 
-        self.hook = WindowsKeyboardHook(tracker)
+        self.hook = WindowsKeyboardHook(tracker, intercept=self._intercept_key if popup else None)
         self.hook.start()
         self._set_state("idle", self._detail(transcriber))
-        log.info("準備完了: 「%s」を押している間、話した内容が入力されます", cfg.hotkey.combo)
+        if popup:
+            log.info("準備完了: 「%s」を押しながら話すとポップアップに表示され、離すと入力されます（Esc で取り消し）",
+                     cfg.hotkey.combo)
+        else:
+            log.info("準備完了: 「%s」を押している間、話した内容が入力されます", cfg.hotkey.combo)
+
+    # --- ポップアップ表示中の Esc ------------------------------------------
+    def _intercept_key(self, vk: int, down: bool) -> bool:
+        """キーボードフックのスレッドで呼ばれる。True なら Esc を他のアプリに渡さない。"""
+        from .hotkey import VK_ESCAPE
+
+        if vk != VK_ESCAPE or self.popup is None:
+            return False
+        if down:
+            if self._esc_swallowed:
+                return True  # キーリピート
+            if self.popup.active:
+                self._esc_swallowed = True
+                self._cancel_current()
+                return True
+            return False
+        if self._esc_swallowed:
+            self._esc_swallowed = False
+            return True
+        return False
+
+    def _cancel_current(self) -> None:
+        sid = self.popup.cancel() if self.popup else None
+        if sid is None:
+            return
+        if self.controller is not None:
+            self.controller.cancel_by_user()  # 録音中ならマイクを止めて捨てる
+        if self.engine is not None:
+            self.engine.cancel(sid)  # 認識待ちの文節も捨てる
+        self.feedback.play("cancel")
 
     @staticmethod
     def _detail(transcriber) -> str:
@@ -302,6 +384,10 @@ class App:
 
     # --- 実行・終了 ----------------------------------------------------
     def run(self) -> int:
+        if sys.platform == "win32":
+            from .win32.popup_window import set_process_dpi_aware
+
+            set_process_dpi_aware()  # ウィンドウを作る前に（座標を物理ピクセルでそろえる）
         if self.use_tray:
             try:
                 from .tray import TrayIcon
@@ -348,6 +434,7 @@ class App:
             ("recorder", lambda: self.recorder and self.recorder.close()),
             ("engine", lambda: self.engine and (self.engine.wait_idle(10.0), self.engine.stop())),
             ("inserter", lambda: self.inserter and self.inserter.close()),
+            ("popup", lambda: self.popup_view and self.popup_view.close()),
         ):
             try:
                 fn()

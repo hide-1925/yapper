@@ -112,6 +112,11 @@ class AsrConfig:
 
 @dataclass
 class OutputConfig:
+    # 入力のしかた:
+    #   "popup"  話している間は入力欄のそばのポップアップに表示し、キーを離して認識が
+    #            終わったら全文をまとめて入力する（Esc で取り消し）
+    #   "direct" 文節が確定するたびに、入力欄へ直接入力していく
+    mode: str = "popup"
     # 区切った文節同士をつなぐ文字列。"auto" なら ja/zh は空、それ以外は空白。
     joiner: str = "auto"
     # 貼り付けに使うキー。"ctrl+v" が既定。端末などでは "shift+insert" も可。
@@ -125,6 +130,19 @@ class OutputConfig:
     # 録音中（ホットキーの修飾キーが押されたまま）に貼り付けるとき、修飾キーを
     # 一時的に離した状態にしてから貼り付け、後で押された状態に戻す。
     release_held_modifiers: bool = True
+
+
+@dataclass
+class PopupConfig:
+    """output.mode: popup のときのポップアップの見た目。"""
+
+    # 文字カーソルの位置が取れないアプリでは、マウスの位置に出す
+    position: str = "caret"  # "caret"（文字カーソルの下） / "mouse"（マウスの下）
+    font_size: int = 12  # pt
+    max_width: int = 560  # 拡大率 100% のときのピクセル数（画面の拡大率に合わせて拡大）
+    opacity: float = 0.94
+    # 長くなったら末尾のこの文字数だけ表示する（入力されるのは全文）
+    max_chars: int = 400
 
 
 @dataclass
@@ -158,6 +176,7 @@ class Config:
     vad: VadConfig = field(default_factory=VadConfig)
     asr: AsrConfig = field(default_factory=AsrConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
+    popup: PopupConfig = field(default_factory=PopupConfig)
     feedback: FeedbackConfig = field(default_factory=FeedbackConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     postprocess: PostprocessConfig = field(default_factory=PostprocessConfig)
@@ -276,6 +295,16 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("asr.device は auto / cuda / cpu のいずれかです")
     if cfg.asr.beam_size < 1:
         raise ConfigError("asr.beam_size は 1 以上です")
+    if cfg.output.mode not in ("popup", "direct"):
+        raise ConfigError("output.mode は popup か direct を指定してください")
+    if cfg.popup.position not in ("caret", "mouse"):
+        raise ConfigError("popup.position は caret か mouse を指定してください")
+    if not 0.3 <= cfg.popup.opacity <= 1.0:
+        raise ConfigError("popup.opacity は 0.3〜1.0 です")
+    if not 6 <= cfg.popup.font_size <= 48:
+        raise ConfigError("popup.font_size は 6〜48 です")
+    if cfg.popup.max_width < 200:
+        raise ConfigError("popup.max_width は 200 以上です")
     if cfg.output.restore_delay_ms < 0:
         raise ConfigError("output.restore_delay_ms は 0 以上です")
     if not 0.0 <= cfg.feedback.volume <= 1.0:

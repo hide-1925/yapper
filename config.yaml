@@ -60,6 +60,11 @@ asr:
   # hallucination_phrases: [...]   # 既定のリストを置き換えたい場合に指定
 
 output:
+  # 入力のしかた
+  #   popup  … 話している間は入力欄のそばのポップアップに表示し、キーを離して認識が終わったら
+  #            全文をまとめて入力する（入力される前に Esc で取り消し）
+  #   direct … 文節が確定するたびに、入力欄へ直接入力していく
+  mode: popup
   joiner: auto            # 文節のつなぎ文字。auto なら日本語は空文字
   paste_shortcut: "ctrl+v"   # 端末などで効かない場合は "shift+insert"
   restore_clipboard: true
@@ -70,6 +75,14 @@ output:
   # 一時的に使うテキストを Windows のクリップボード履歴（Win+V）とクラウド同期に載せない
   exclude_from_clipboard_history: true
   release_held_modifiers: true
+
+# output.mode: popup のときのポップアップ
+popup:
+  position: caret         # caret（文字カーソルの下。取れないアプリではマウスの下） / mouse（常にマウスの下）
+  font_size: 12           # 文字の大きさ（pt）
+  max_width: 560          # 最大の横幅（拡大率 100% のときのピクセル数）
+  opacity: 0.94           # 不透明度（0.3〜1.0）
+  max_chars: 400          # 長くなったら末尾だけ表示（入力されるのは全文）
 
 feedback:
   sounds: true

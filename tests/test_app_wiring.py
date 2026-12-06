@@ -9,7 +9,9 @@ import yapper.audio
 import yapper.hotkey
 import yapper.transcriber
 import yapper.vad
+import yapper.win32.caret
 import yapper.win32.clipboard
+import yapper.win32.popup_window
 import yapper.win32.keys
 from yapper.app import App
 from yapper.config import config_from_dict
@@ -66,8 +68,9 @@ class FakeKeySender:
 class FakeHook:
     instances = []
 
-    def __init__(self, tracker):
+    def __init__(self, tracker, intercept=None):
         self.tracker = tracker
+        self.intercept = intercept
         FakeHook.instances.append(self)
 
     def start(self):
@@ -135,7 +138,7 @@ def test_hotkey_to_paste_end_to_end(patched):
         "logging": {"dir": ""},
         "feedback": {"sounds": False},
         "audio": {"tail_ms": 50},
-        "output": {"restore_delay_ms": 50},
+        "output": {"restore_delay_ms": 50, "mode": "direct"},
     })
     FakeRecorder.script = silence_frames(0.2) + tone_frames(1.0) + silence_frames(0.8) + tone_frames(1.0) + silence_frames(0.3)
     app = App(cfg, use_tray=False)
@@ -173,7 +176,7 @@ def test_non_modifier_hotkey_is_not_cut_by_watchdog(patched, monkeypatch):
     monkeypatch.setattr(FakeKeySender, "is_down", lambda self, vk: False)  # OS は F13 の押下を知らない
     cfg = config_from_dict({
         "logging": {"dir": ""}, "feedback": {"sounds": False}, "hotkey": {"combo": "f13"},
-        "audio": {"tail_ms": 50}, "output": {"restore_delay_ms": 50},
+        "audio": {"tail_ms": 50}, "output": {"restore_delay_ms": 50, "mode": "direct"},
     })
     FakeRecorder.script = silence_frames(0.2)
     app = App(cfg, use_tray=False)
@@ -187,4 +190,135 @@ def test_non_modifier_hotkey_is_not_cut_by_watchdog(patched, monkeypatch):
     assert app.controller.state == "recording"
     tracker.handle(0x7C, False)
     assert app.engine.wait_idle(5.0)
+    app.shutdown()
+
+
+class FakePopupView:
+    instances = []
+
+    def __init__(self, cfg):
+        self.events = []
+        self.visible = False
+        self.text = ""
+        self.status = ""
+        FakePopupView.instances.append(self)
+
+    def present(self, anchor, status, text):
+        self.events.append(("present", anchor, status, text))
+        self.visible, self.status, self.text = True, status, text
+
+    def update(self, status, text):
+        self.events.append(("update", status, text))
+        self.status, self.text = status, text
+
+    def hide(self):
+        self.events.append(("hide",))
+        self.visible = False
+
+    def close(self):
+        pass
+
+
+def _popup_app(patched, monkeypatch, script):
+    from yapper.popup import Rect
+
+    FakePopupView.instances.clear()
+    monkeypatch.setattr(yapper.win32.popup_window, "PopupWindow", FakePopupView)
+    monkeypatch.setattr(yapper.win32.caret, "find_caret", lambda: Rect(100, 200, 102, 220))
+    cfg = config_from_dict({
+        "logging": {"dir": ""}, "feedback": {"sounds": False},
+        "audio": {"tail_ms": 50}, "output": {"restore_delay_ms": 50},  # 既定の mode は popup
+    })
+    FakeRecorder.script = script
+    app = App(cfg, use_tray=False)
+    app._build()
+    keys = FakeKeySender.instances[0]
+    tracker = FakeHook.instances[0].tracker
+    keys.tracker, keys.clipboard = tracker, patched
+    return app, keys, tracker, FakePopupView.instances[0]
+
+
+def _wait(pred, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_popup_shows_text_while_speaking_and_inserts_all_on_release(patched, monkeypatch):
+    script = silence_frames(0.2) + tone_frames(1.0) + silence_frames(0.8) + tone_frames(1.0) + silence_frames(0.3)
+    app, keys, tracker, view = _popup_app(patched, monkeypatch, script)
+    tracker.handle(VK_LCONTROL, True)
+    tracker.handle(VK_LWIN, True)
+    # 押している間: ポップアップに 1 文目が出るが、入力欄にはまだ何も入らない
+    assert _wait(lambda: view.text == "一つ目の文です。")
+    assert view.visible
+    assert view.events[0][0] == "present" and view.events[0][1].left == 100  # 文字カーソルの位置に出す
+    assert keys.document == ""
+    time.sleep(0.3)
+    tracker.handle(VK_LWIN, False)
+    tracker.handle(VK_LCONTROL, False)
+    # 離した後: 全文がまとめて 1 回で入力され、ポップアップは消える
+    assert _wait(lambda: keys.document == "一つ目の文です。二つ目の文です。")
+    assert len(keys.held_at_paste) == 1 and keys.held_at_paste[0] == []  # キーを離してから貼る
+    assert not view.visible
+    assert ("update", "transcribing", "一つ目の文です。") in view.events
+    assert app.engine.wait_idle(5.0)
+    assert app.inserter.wait_empty(5.0)
+    time.sleep(0.2)
+    assert patched.content == "ユーザーの元のクリップボード"
+    app.shutdown()
+
+
+def test_escape_cancels_while_recording(patched, monkeypatch):
+    from yapper.hotkey import VK_ESCAPE
+
+    script = silence_frames(0.2) + tone_frames(1.0) + silence_frames(0.8) + tone_frames(1.0) + silence_frames(0.3)
+    app, keys, tracker, view = _popup_app(patched, monkeypatch, script)
+    hook = FakeHook.instances[0]
+    tracker.handle(VK_LCONTROL, True)
+    tracker.handle(VK_LWIN, True)
+    assert _wait(lambda: view.text == "一つ目の文です。")
+    # Esc は握りつぶされ（アプリに届かない）、録音が取り消される
+    assert app._intercept_key(VK_ESCAPE, True) is True
+    assert app._intercept_key(VK_ESCAPE, False) is True
+    assert not view.visible
+    assert _wait(lambda: app.controller.state == "idle")
+    tracker.handle(VK_LWIN, False)
+    tracker.handle(VK_LCONTROL, False)
+    assert app.engine.wait_idle(5.0)
+    time.sleep(0.2)
+    assert keys.document == ""  # 何も入力されない
+    assert patched.content == "ユーザーの元のクリップボード"
+    # ポップアップが出ていないときの Esc は素通し
+    assert app._intercept_key(VK_ESCAPE, True) is False
+    assert hook.intercept is not None
+    app.shutdown()
+
+
+def test_escape_after_release_cancels_pending_text(patched, monkeypatch):
+    from yapper.hotkey import VK_ESCAPE
+
+    class SlowWhisper(FakeWhisper):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            self.delay = 0.6
+
+    monkeypatch.setattr(yapper.transcriber, "WhisperTranscriber", SlowWhisper)
+    script = silence_frames(0.2) + tone_frames(1.0) + silence_frames(0.1)
+    app, keys, tracker, view = _popup_app(patched, monkeypatch, script)
+    tracker.handle(VK_LCONTROL, True)
+    tracker.handle(VK_LWIN, True)
+    time.sleep(0.4)
+    tracker.handle(VK_LWIN, False)
+    tracker.handle(VK_LCONTROL, False)
+    assert _wait(lambda: view.status == "transcribing")
+    assert app._intercept_key(VK_ESCAPE, True) is True  # 認識待ちの間に Esc
+    app._intercept_key(VK_ESCAPE, False)
+    assert app.engine.wait_idle(5.0)
+    time.sleep(0.3)
+    assert keys.document == ""
+    assert app.popup.inserted == []
     app.shutdown()

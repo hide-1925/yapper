@@ -165,6 +165,16 @@ class DictationEngine:
         self._update_state()
         return sid
 
+    def cancel(self, session_id: int) -> None:
+        """キーを離した後（認識待ち）のセッションを取り消す。残りの文節は認識しない。
+
+        出力先の end_session は呼ばれる（出力先側で取り消しを処理する）。録音中の取り消しは
+        end_session(cancel=True) を使う。
+        """
+        with self._lock:
+            if session_id in self._busy:
+                self._cancelled.add(session_id)
+
     # --- VAD スレッド ----------------------------------------------------
     def _vad_loop(self) -> None:
         current: Optional[int] = None

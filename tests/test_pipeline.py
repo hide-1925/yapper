@@ -126,3 +126,18 @@ def test_sessions_do_not_mix():
     assert [c.session_id for c in sink.chunks] == [1, 2, 3]
     assert sink.ended == [1, 2, 3]
     eng.stop()
+
+
+def test_cancel_after_release_skips_pending_segments():
+    eng, sink, tr = make_engine(transcriber=FakeTranscriber(delay=0.3))
+    sid = eng.begin_session()
+    for f in tone_frames(0.6) + silence_frames(0.7) + tone_frames(0.6) + silence_frames(0.7):
+        eng.feed(f)
+    eng.end_session()
+    time.sleep(0.05)
+    eng.cancel(sid)  # 1 文節目の認識中に取り消し
+    assert eng.wait_idle(5.0)
+    assert len(tr.calls) <= 1
+    assert sink.chunks == [] or len(sink.chunks) <= 1
+    assert sink.ended == [sid]  # 出力先には終了が伝わる（出力先が取り消しを処理する）
+    eng.stop()

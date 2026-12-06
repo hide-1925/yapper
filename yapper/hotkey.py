@@ -24,6 +24,7 @@ VK_LSHIFT, VK_RSHIFT = 0xA0, 0xA1
 VK_LCONTROL, VK_RCONTROL = 0xA2, 0xA3
 VK_LMENU, VK_RMENU = 0xA4, 0xA5
 VK_LWIN, VK_RWIN = 0x5B, 0x5C
+VK_ESCAPE = 0x1B
 
 MODIFIER_VKS: FrozenSet[int] = frozenset(
     {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}
@@ -269,8 +270,11 @@ YAPPER_EXTRA_INFO = 0x59415050  # "YAPP"
 class WindowsKeyboardHook:
     """pynput の Listener を「イベントフィルタ」として使い、ユーザーのキー操作だけを tracker に渡す。"""
 
-    def __init__(self, tracker: HotkeyTracker):
+    def __init__(self, tracker: HotkeyTracker, intercept: Optional[Callable[[int, bool], bool]] = None):
         self.tracker = tracker
+        # tracker より先にキーを見る関数（ポップアップ表示中の Esc 用）。True を返したキーは
+        # 握りつぶして他のアプリにも tracker にも渡さない。フックのスレッドで呼ばれるので軽くすること。
+        self.intercept = intercept
         self._listener = None
         self.last_event_at = 0.0
 
@@ -288,7 +292,11 @@ class WindowsKeyboardHook:
             else:
                 return False
             self.last_event_at = time.monotonic()
-            suppress = self.tracker.handle(int(data.vkCode), down)
+            vk = int(data.vkCode)
+            if self.intercept is not None and self.intercept(vk, down):
+                suppress = True
+            else:
+                suppress = self.tracker.handle(vk, down)
         except Exception:  # noqa: BLE001
             log.exception("キーボードフックでエラー")
             return False

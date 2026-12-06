@@ -161,3 +161,24 @@ def test_quit_while_recording_discards():
     assert wait_for(lambda: rec.calls == ["start"])
     c.stop()
     assert eng.calls == ["begin", ("end", True)]
+
+
+def test_session_callbacks():
+    events = []
+    cfg = config_from_dict({"logging": {"dir": ""}, "audio": {"tail_ms": 50}, "hotkey": {"min_hold_ms": 100}})
+    c = RecordingController(cfg, FakeEngine(), FakeRecorder(), FakeFeedback(), HotkeySpec.parse("ctrl+win"),
+                            on_session_start=lambda s: events.append(("start", s)),
+                            on_session_stop=lambda s: events.append(("stop", s)),
+                            on_session_cancelled=lambda s: events.append(("cancelled", s)))
+    c.start()
+    c.on_press()
+    time.sleep(0.15)
+    c.on_release()
+    assert wait_for(lambda: c.state == "idle")
+    assert events == [("start", 1), ("stop", 1)]
+    c.on_press()
+    assert wait_for(lambda: len(events) == 3)
+    c.cancel_by_user()
+    assert wait_for(lambda: events[-1] == ("cancelled", 1))
+    assert c.state == "idle"
+    c.stop()
